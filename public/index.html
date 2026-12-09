@@ -71,6 +71,11 @@ tr.low td:first-child{box-shadow:inset 3px 0 var(--bad)}
 .modal h3{margin:0 0 4px;color:var(--hx)}.modal p{margin:0 0 12px;color:var(--mut);font-size:13px}
 .modal label{margin-bottom:10px}.acts{display:flex;gap:8px;justify-content:flex-end;margin-top:6px}
 .hide{display:none}
+.st{padding:2px 8px;border-radius:99px;font-size:12px;font-weight:700;white-space:nowrap}
+.st.pendente{background:var(--warn);color:var(--warnt)}
+.st.confirmado{background:rgba(31,122,61,.18);color:var(--ok)}
+.st.recusado,.st.cancelado{background:var(--zb);color:var(--mut)}
+.acoes{display:flex;gap:6px;flex-wrap:wrap}
 </style>
 </head>
 <body>
@@ -83,14 +88,15 @@ tr.low td:first-child{box-shadow:inset 3px 0 var(--bad)}
 var CORES=[["ciano","Ciano","#00a8d6"],["yellow","Yellow","#e8b800"],["magenta","Magenta","#d6217f"],["black","Black","#222222"]];
 var LIM=10, TIPOS={toner:"Toner",cilindro:"Cilindro",tinta:"Tinta"};
 var PAPEIS={admin:"Administrador",almox:"Almoxarifado",nti:"NTI"};
-var LBL={almox:"ESTOQUE ALMOXARIFADO",nti:"ESTOQUE NTI",hist:"HISTÓRICO",users:"USUÁRIOS"};
-var MOVLBL={entrada:"Entrada (compras)",req:"Requisição ao NTI",ret:"Retirada NTI"};
+var LBL={almox:"ESTOQUE ALMOXARIFADO",nti:"ESTOQUE NTI",disp:"DISPONÍVEL NO ALMOXARIFADO",hist:"HISTÓRICO",users:"USUÁRIOS"};
+var STATUS={pendente:"Pendente",confirmado:"Confirmado",recusado:"Recusado",cancelado:"Cancelado"};
+var MOVLBL={entrada:"Entrada (compras)",req:"Transferência Almox → NTI",ret:"Retirada NTI"};
 var DEFAULTS=[
  {u:"admin",nome:"Administrador",papel:"admin",cadastro:true,senha:"123456"},
  {u:"almoxarifado",nome:"Almoxarifado (cadastro)",papel:"almox",cadastro:true,senha:"123456"},
  {u:"almox2",nome:"Almoxarifado (operação)",papel:"almox",cadastro:false,senha:"almox123"},
  {u:"nti",nome:"NTI",papel:"nti",cadastro:false,senha:"nti123"}];
-var token=null, modelos=[], movs=[], users=null, user=null, page="almox", sub="estoque", fTipo="todos", busca="", hTipo="todos", hBusca="", loaded=false;
+var token=null, pedidos=[], modelos=[], movs=[], users=null, user=null, page="almox", sub="estoque", fTipo="todos", busca="", hTipo="todos", hBusca="", loaded=false;
 
 function el(tag,at){var e=document.createElement(tag);at=at||{};
   for(var k in at){var v=at[k];if(k==="class")e.className=v;else if(k==="style")e.style.cssText=v;else if(k.indexOf("on")===0)e.addEventListener(k.slice(2),v);else if(v!==false&&v!=null)e.setAttribute(k,v===true?"":v);}
@@ -113,15 +119,11 @@ async function api(method,path,body){
   if(r.status===401&&token){sair();throw new Error("Sessão expirada. Entre novamente.");}
   if(!r.ok)throw new Error(d.erro||("Erro "+r.status));
   return d;}
-async function carrega(){try{var d=await api("GET","/api/dados");modelos=d.modelos;movs=d.movimentos;loaded=true;renderData();}catch(e){}}
+async function carrega(){try{var d=await api("GET","/api/dados");modelos=d.modelos;movs=d.movimentos;pedidos=d.pedidos||[];loaded=true;renderTabs();renderData();}catch(e){}}
 async function carregaUsers(){try{users=(await api("GET","/api/usuarios")).usuarios;renderData();}catch(e){}}
 function podeCadastro(){return !!user&&(user.papel==="admin"||!!user.cadastro);}
-function paginas(){return user.papel==="admin"?["almox","nti","hist","users"]:user.papel==="almox"?["almox","hist"]:["nti","hist"];}
-
-
-
-
-
+function paginas(){return user.papel==="admin"?["almox","nti","disp","hist","users"]:user.papel==="almox"?["almox","hist"]:["nti","disp","hist"];}
+function pendentes(){return pedidos.filter(function(p){return p.status==="pendente"});}
 function entrar(d){token=d.token;user=d.user;try{sessionStorage.setItem("est_token",token);}catch(e){}page=paginas()[0];sub="estoque";loaded=false;renderShell();carrega();}
 function sair(){token=null;user=null;users=null;try{sessionStorage.removeItem("est_token");}catch(e){}renderShell();}
 function loginCard(){
@@ -144,22 +146,26 @@ function renderTabs(){
   if(!user)return;
   w.append(el("span",{},user.nome+" · "+PAPEIS[user.papel]),el("button",{class:"btn sec sm",onclick:sair},"Sair"));
   paginas().forEach(function(p){
-    t.append(el("button",{class:"tab"+(page===p?" on":""),onclick:function(){page=p;sub="estoque";renderShell();}},LBL[p]));});
+    var n=pendentes().length,txt=LBL[p]+(p==="almox"&&n?" ("+n+")":"");
+    t.append(el("button",{class:"tab"+(page===p?" on":""),onclick:function(){page=p;sub="estoque";renderShell();}},txt));});
 }
 function renderShell(){
   renderTabs();
   var m=document.getElementById("main");m.textContent="";
   if(!user){m.append(loginCard());return;}
   if(page==="almox"&&sub==="cadastro"&&!podeCadastro())sub="estoque";
-  if(page==="almox"&&podeCadastro()){
-    var s=el("div",{class:"tabs sub"});
-    [["estoque","Estoque"],["cadastro","Cadastro de modelos"]].forEach(function(p){
+  if(page==="almox"){
+    var s=el("div",{class:"tabs sub"}),subs=[["estoque","Estoque"],["pedidos","Pedidos do NTI"]];
+    if(podeCadastro())subs.push(["cadastro","Cadastro de modelos"]);
+    subs.forEach(function(p){
       s.append(el("button",{class:"tab"+(sub===p[0]?" on":""),onclick:function(){sub=p[0];renderShell();}},p[1]));});
     m.append(s);
   }
   if(page==="hist"){m.append(histToolbar());m.append(el("div",{id:"lista"}));}
   else if(page==="users"){m.append(userForm());m.append(el("div",{id:"lista"}));}
+  else if(page==="almox"&&sub==="pedidos"){m.append(el("div",{id:"lista"}));}
   else if(page==="almox"&&sub==="cadastro"){m.append(cadastroForm());m.append(el("div",{id:"lista"}));}
+  else if(page==="disp"){m.append(toolbar());m.append(el("div",{id:"lista"}));}
   else{m.append(el("div",{id:"stats",class:"stats"}));m.append(toolbar());m.append(el("div",{id:"alert"}));m.append(el("div",{id:"lista"}));m.append(el("div",{id:"hist"}));}
   renderData();
   if(page==="users")carregaUsers();
@@ -176,12 +182,14 @@ function toolbar(){
 function filtrados(){
   var b=busca.trim().toLowerCase();
   return modelos.filter(function(m){
+    if(page==="nti"&&!m.nti_ativo)return false;
+    if(page==="disp"&&total(m,"a")<=0)return false;
     if(fTipo!=="todos"&&m.tipo!==fTipo)return false;
     return !b||((m.modelo||"")+" "+(m.compat||"")).toLowerCase().indexOf(b)>=0;});
 }
 function baixos(side){
   var out=[];
-  modelos.forEach(function(m){
+  modelos.filter(function(m){return side==="a"||m.nti_ativo}).forEach(function(m){
     if(m.tipo==="tinta"){CORES.forEach(function(c){var q=qty(m,side,c[0]);if(q<=LIM)out.push(m.modelo+" — tinta "+c[1]+": "+q+" un.");});}
     else{var q=qty(m,side,"u");if(q<=LIM)out.push(m.modelo+" ("+TIPOS[m.tipo].toLowerCase()+"): "+q+" un.");}});
   return out;
@@ -190,10 +198,12 @@ function renderData(){
   var L=document.getElementById("lista");if(!L||!user)return;
   if(page==="hist"){renderHist(L);return;}
   if(page==="users"){renderUsers(L);return;}
+  if(page==="disp"){renderDisp(L);return;}
+  if(page==="almox"&&sub==="pedidos"){L.textContent="";L.append(pedidosCard("almox"));return;}
   var side=sideKey();
   var S=document.getElementById("stats");
-  if(S){S.textContent="";var tot=0;modelos.forEach(function(m){tot+=total(m,side)});
-    [["Modelos cadastrados",modelos.length],["Unidades em estoque",tot],["Itens em alerta",baixos(side).length]].forEach(function(x,i){
+  if(S){S.textContent="";var vis=page==="nti"?modelos.filter(function(m){return m.nti_ativo}):modelos,tot=0;vis.forEach(function(m){tot+=total(m,side)});
+    [["Modelos"+(page==="nti"?" no estoque NTI":" cadastrados"),vis.length],["Unidades em estoque",tot],["Itens em alerta",baixos(side).length]].forEach(function(x,i){
       S.append(el("div",{class:"stat"+(i===2&&x[1]?" hot":"")},el("span",{},x[0]),el("b",{},String(x[1]))));});}
   var A=document.getElementById("alert");
   if(A){A.textContent="";var b=baixos(side);
@@ -201,7 +211,7 @@ function renderData(){
       var msgtxt=(page==="almox"?"Solicitação de reposição ao Compras":"Requisição ao Almoxarifado")+" — itens com "+LIM+" ou menos:\n"+b.join("\n");
       var cp=el("button",{class:"btn sec sm"},"Copiar lista");
       cp.addEventListener("click",async function(){try{await navigator.clipboard.writeText(msgtxt);cp.textContent="Copiado!";}catch(e){cp.textContent="Não foi possível copiar";}});
-      A.append(el("b",{},page==="almox"?"⚠ Estoque do almoxarifado em "+LIM+" ou menos — fazer nova solicitação ao Compras":"⚠ Estoque do NTI em "+LIM+" ou menos — fazer nova requisição ao Almoxarifado"),
+      A.append(el("b",{},page==="almox"?"⚠ Estoque do almoxarifado em "+LIM+" ou menos — fazer nova solicitação ao Compras":"⚠ Estoque do NTI em "+LIM+" ou menos — solicitar reposição na aba DISPONÍVEL NO ALMOXARIFADO"),
         el("ul",{},b.map(function(x){return el("li",{},x)})),cp);}
     else A.className="";}
   L.textContent="";
@@ -209,16 +219,16 @@ function renderData(){
   if(page==="almox"&&sub==="cadastro"){L.append(listaCadastro());return;}
   var list=filtrados();
   var card=el("div",{class:"card"});
-  if(!list.length){card.append(el("div",{class:"empty"},modelos.length?"Nenhum modelo encontrado.":(page==="almox"?"Nenhum modelo cadastrado. Use a aba “Cadastro de modelos”.":"Nenhum modelo cadastrado ainda.")));}
+  if(!list.length){card.append(el("div",{class:"empty"},(page==="nti"&&!modelos.some(function(m){return m.nti_ativo}))?"O estoque do NTI está vazio. Faça uma solicitação na aba DISPONÍVEL NO ALMOXARIFADO.":modelos.length?"Nenhum modelo encontrado.":"Nenhum modelo cadastrado. Use a aba “Cadastro de modelos”."));}
   else{
     var tb=el("tbody");
     list.forEach(function(m){
       var q=total(m,side),low=(m.tipo==="tinta"?CORES.some(function(c){return qty(m,side,c[0])<=LIM}):q<=LIM);
-      var btn=el("button",{class:"btn sm",disabled:q<=0,onclick:function(){abrirModal(m,page==="almox"?"req":"ret");}},page==="almox"?"Requisição":"Retirada");
+      var btn=page==="nti"?el("button",{class:"btn sm",disabled:q<=0,onclick:function(){abrirModal(m,"ret");}},"Retirada"):null;
       tb.append(el("tr",{class:low?"low":""},
         el("td",{},el("span",{class:"tag"},TIPOS[m.tipo])),el("td",{},el("b",{},m.modelo)),el("td",{},m.compat||"—"),
-        el("td",{},cellQtd(m,side)),el("td",{},btn)));});
-    card.append(el("div",{class:"scroll"},el("table",{},el("thead",{},el("tr",{},el("th",{},"Tipo"),el("th",{},"Modelo"),el("th",{},"Compatibilidade"),el("th",{},"Quantidade"),el("th",{},"Ação"))),tb)));
+        el("td",{},cellQtd(m,side)),btn?el("td",{},btn):null));});
+    card.append(el("div",{class:"scroll"},el("table",{},el("thead",{},el("tr",{},el("th",{},"Tipo"),el("th",{},"Modelo"),el("th",{},"Compatibilidade"),el("th",{},"Quantidade"),page==="nti"?el("th",{},"Ação"):null)),tb)));
   }
   L.append(card);
   var H=document.getElementById("hist");
@@ -282,7 +292,7 @@ function listaCadastro(){
 
 /* ---------- requisição e retirada ---------- */
 function abrirModal(m,kind){
-  var side=kind==="req"?"a":"n",isTinta=m.tipo==="tinta";
+  var ped=kind==="ped",side=ped?"a":"n",isTinta=m.tipo==="tinta";
   var cor=el("select",{},[el("option",{value:"kit"},"Kit completo (1 de cada cor)")].concat(CORES.map(function(c){return el("option",{value:c[0]},c[1]+" (disp.: "+qty(m,side,c[0])+")")})));
   var q=el("input",{type:"number",min:"1",step:"1",value:"1"});
   var quem=el("input",{type:"text",placeholder:"Nome completo",autocomplete:"off"});
@@ -292,19 +302,19 @@ function abrirModal(m,kind){
   function fechar(){ov.remove();}
   var ok=el("button",{class:"btn",onclick:async function(){
     msg.textContent="";var n=parseInt(q.value,10),nome=quem.value.trim();
-    if(nome.length<3){msg.textContent="Informe o nome de quem "+(kind==="req"?"requisitou":"retirou")+".";quem.focus();return;}
+    if(nome.length<3){msg.textContent="Informe o nome de quem "+(ped?"solicitou":"retirou")+".";quem.focus();return;}
     if(isNaN(n)||n<1){msg.textContent="Informe uma quantidade válida.";return;}
     ok.disabled=true;
     try{
-      await api("POST",kind==="req"?"/api/requisicao":"/api/retirada",{id:m.id,cor:isTinta?cor.value:"u",qtd:n,quem:nome,obs:obs.value.trim()});
+      await api("POST",ped?"/api/pedidos":"/api/retirada",{id:m.id,cor:isTinta?cor.value:"u",qtd:n,quem:nome,obs:obs.value.trim()});
       await carrega();fechar();
-    }catch(e){msg.textContent=e.message;ok.disabled=false;}}},kind==="req"?"Confirmar requisição":"Confirmar retirada");
+    }catch(e){msg.textContent=e.message;ok.disabled=false;}}},ped?"Enviar pedido":"Confirmar retirada");
   var box=el("div",{class:"modal"},
-    el("h3",{},(kind==="req"?"Requisição — ":"Retirada — ")+m.modelo),
-    el("p",{},kind==="req"?"Transfere do estoque do almoxarifado para o estoque do NTI.":"Baixa apenas no estoque do NTI; o almoxarifado não é alterado."),
+    el("h3",{},(ped?"Solicitar ao Almoxarifado — ":"Retirada — ")+m.modelo),
+    el("p",{},ped?"O pedido fica pendente até o almoxarifado confirmar. O estoque só muda depois da confirmação.":"Baixa apenas no estoque do NTI; o almoxarifado não é alterado."),
     isTinta?el("label",{},"Cor / kit",cor):null,
     el("label",{},isTinta?"Quantidade (kits ou unidades)":"Quantidade",q),
-    el("label",{},kind==="req"?"Nome de quem requisitou *":"Nome de quem retirou *",quem),
+    el("label",{},ped?"Nome de quem solicitou *":"Nome de quem retirou *",quem),
     el("label",{},"Observação",obs),msg,
     el("div",{class:"acts"},el("button",{class:"btn sec",onclick:fechar},"Cancelar"),ok));
   ov.append(box);ov.addEventListener("click",function(e){if(e.target===ov)fechar();});
@@ -353,7 +363,7 @@ function userForm(){
       msg.textContent="Usuário criado.";lg.value="";nm.value="";sn.value="";ck.checked=false;await carregaUsers();
     }catch(e){msg.className="msg err";msg.textContent=e.message;}
     go.disabled=false;}},"Adicionar usuário");
-  return el("div",{class:"card"},el("h2",{},"Novo usuário"),el("div",{class:"row"},el("label",{},"Login",lg),el("label",{},"Nome",nm),el("label",{},"Perfil",pp),el("label",{},"Senha",sn),el("label",{class:"chk"},ck,"Pode cadastrar modelos"),go),msg);
+  return el("div",{class:"card"},el("h2",{},"Novo usuário"),el("div",{class:"row"},el("label",{},"Login",lg),el("label",{},"Nome",nm),el("label",{},"Perfil",pp),el("label",{},"Senha",sn),el("label",{class:"chk"},ck,"Cadastra modelos e confirma pedidos"),go),msg);
 }
 function renderUsers(L){
   L.textContent="";
@@ -369,10 +379,67 @@ function renderUsers(L){
     del.addEventListener("click",function(){if(!arm){arm=true;del.textContent="Confirmar?";setTimeout(function(){arm=false;del.textContent="Excluir";},3500);return;}
       api("DELETE","/api/usuarios/"+x.u).then(carregaUsers).catch(function(){del.textContent="Erro";});});
     tb.append(el("tr",{},el("td",{},el("b",{},x.u)),el("td",{},x.nome),el("td",{},PAPEIS[x.papel]),el("td",{},ck),el("td",{},el("div",{class:"row",style:"flex-wrap:nowrap;align-items:center"},sn,tr)),el("td",{},del)));});
-  card.append(el("div",{class:"scroll"},el("table",{},el("thead",{},el("tr",{},["Login","Nome","Perfil","Cadastra modelos","Senha",""].map(function(t){return el("th",{},t)}))),tb)));
+  card.append(el("div",{class:"scroll"},el("table",{},el("thead",{},el("tr",{},["Login","Nome","Perfil","Cadastra / confirma","Senha",""].map(function(t){return el("th",{},t)}))),tb)));
   card.append(el("p",{style:"color:var(--mut);font-size:13px;margin:10px 0 0"},"As senhas ficam protegidas (hash) no servidor. Troque as senhas padrão no primeiro acesso."));
   L.append(card);
 }
+/* ---------- pedidos NTI → Almoxarifado ---------- */
+function renderDisp(L){
+  L.textContent="";
+  if(!loaded){L.append(el("div",{class:"empty"},"Carregando…"));return;}
+  var list=filtrados(),card=el("div",{class:"card"},el("h2",{},"Disponível no Almoxarifado"));
+  if(!list.length)card.append(el("div",{class:"empty"},"Nenhum item disponível no almoxarifado com esse filtro."));
+  else{
+    var tb=el("tbody");
+    list.forEach(function(m){
+      tb.append(el("tr",{},el("td",{},el("span",{class:"tag"},TIPOS[m.tipo])),el("td",{},el("b",{},m.modelo)),el("td",{},m.compat||"—"),
+        el("td",{},cellQtd(m,"a")),el("td",{},el("button",{class:"btn sm",onclick:function(){abrirModal(m,"ped");}},"Solicitar"))));});
+    card.append(el("div",{class:"scroll"},el("table",{},el("thead",{},el("tr",{},el("th",{},"Tipo"),el("th",{},"Modelo"),el("th",{},"Compatibilidade"),el("th",{},"Disponível"),el("th",{},"Ação"))),tb)));
+  }
+  L.append(card);L.append(pedidosCard("nti"));
+}
+function pedidosCard(modo){
+  var lst=pedidos.slice().sort(function(a,b){var pa=a.status==="pendente"?0:1,pb=b.status==="pendente"?0:1;return pa-pb||b.id-a.id;});
+  var card=el("div",{class:"card"},el("h2",{},modo==="almox"?"Pedidos do NTI ("+pendentes().length+" pendentes)":"Pedidos ao Almoxarifado"));
+  if(!lst.length){card.append(el("div",{class:"empty"},"Nenhum pedido ainda."));return card;}
+  var msg=el("div",{class:"msg err"}),pode=podeCadastro(),tb=el("tbody");
+  function roda(btn,fn){return async function(){btn.disabled=true;msg.textContent="";try{await fn();await carrega();}catch(e){msg.textContent=e.message;btn.disabled=false;}};}
+  lst.slice(0,60).forEach(function(p){
+    var acoes=el("div",{class:"acoes"});
+    if(p.status==="pendente"){
+      if(modo==="almox"&&pode){
+        var arm=false,c=el("button",{class:"btn sm"},"Confirmar entrega");
+        c.addEventListener("click",function(){
+          if(!arm){arm=true;c.textContent="Confirmar? (sai do almox)";setTimeout(function(){arm=false;c.textContent="Confirmar entrega";},4000);return;}
+          roda(c,function(){return api("POST","/api/pedidos/"+p.id+"/confirmar");})();});
+        var r=el("button",{class:"btn danger sm",onclick:function(){modalMotivo(p,msg);}},"Recusar");
+        acoes.append(c,r);}
+      if(modo==="nti"&&(p.usuario===user.u||user.papel==="admin")){
+        var x=el("button",{class:"btn danger sm"},"Cancelar pedido");
+        x.addEventListener("click",function(){roda(x,function(){return api("POST","/api/pedidos/"+p.id+"/cancelar");})();});
+        acoes.append(x);}
+    }
+    var qt=p.qtd+(p.tipo==="tinta"?(p.cor==="kit"?" kit(s)":" un. "+corNome(p.cor)):" un.");
+    var det=[el("span",{class:"st "+p.status},STATUS[p.status])];
+    if(p.status==="recusado"&&p.motivo)det.push(" "+p.motivo);
+    if(p.resp_usuario&&p.status!=="pendente")det.push(el("div",{style:"font-size:12px;color:var(--mut)"},"por "+p.resp_usuario+" em "+fmt(p.resp_ts)));
+    tb.append(el("tr",{},el("td",{},"#"+p.id),el("td",{},fmt(p.ts)),el("td",{},el("b",{},p.modelo)),el("td",{},qt),
+      el("td",{},p.quem+(p.obs?" · "+p.obs:"")),el("td",{},det),el("td",{},acoes)));});
+  card.append(el("div",{class:"scroll"},el("table",{style:"min-width:760px"},el("thead",{},el("tr",{},["Nº","Data","Modelo","Quantidade","Solicitante","Status","Ação"].map(function(t){return el("th",{},t)}))),tb)),msg);
+  if(modo==="almox"&&!pode)card.append(el("p",{style:"color:var(--mut);font-size:13px;margin:10px 0 0"},"Somente o administrador do almoxarifado confirma ou recusa pedidos."));
+  return card;
+}
+function modalMotivo(p,msg){
+  var mot=el("input",{type:"text",placeholder:"Opcional — ex.: sem estoque físico"});
+  var ov=el("div",{class:"ov"}),erro=el("div",{class:"msg err"});
+  function fechar(){ov.remove();}
+  var ok=el("button",{class:"btn danger",onclick:async function(){ok.disabled=true;
+    try{await api("POST","/api/pedidos/"+p.id+"/recusar",{motivo:mot.value.trim()});await carrega();fechar();}catch(e){erro.textContent=e.message;ok.disabled=false;}}},"Recusar pedido");
+  ov.append(el("div",{class:"modal"},el("h3",{},"Recusar pedido #"+p.id),el("p",{},p.modelo+" · "+p.quem),el("label",{},"Motivo",mot),erro,
+    el("div",{class:"acts"},el("button",{class:"btn sec",onclick:fechar},"Voltar"),ok)));
+  ov.addEventListener("click",function(e){if(e.target===ov)fechar();});document.body.append(ov);mot.focus();
+}
+
 /* ---------- inicialização ---------- */
 (async function(){
   try{token=sessionStorage.getItem("est_token");}catch(e){}
