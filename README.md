@@ -26,10 +26,10 @@ As tabelas e os usuários padrão são criados automaticamente no primeiro start
 ## Usuários padrão (troque as senhas no primeiro acesso, na aba USUÁRIOS)
 | Usuário | Senha | Acesso |
 |---|---|---|
-| admin | 123456 | Tudo + usuários + cadastro de modelos |
-| almoxarifado | 123456 | Almoxarifado + cadastro de modelos |
-| almox2 | almox123 | Almoxarifado (requisições) |
-| nti | nti123 | Estoque NTI (retiradas) |
+| admin | ------ | Tudo + usuários + cadastro de modelos |
+| almoxarifado | ------ | Almoxarifado + cadastro de modelos |
+| almox2 | ------ | Almoxarifado (requisições) |
+| nti | ------ | Estoque NTI (retiradas) |
 
 ## Como funciona o fluxo de pedidos
 1. **NTI** abre a aba **DISPONÍVEL NO ALMOXARIFADO**, vê o que existe no almoxarifado e clica em **Solicitar** (informando quantidade e o nome de quem solicitou). O pedido fica *pendente* e nada muda no estoque.
