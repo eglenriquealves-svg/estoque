@@ -79,6 +79,9 @@ async function iniciaBanco() {
   await pool.query(`CREATE TABLE IF NOT EXISTS usuarios(login text PRIMARY KEY,nome text NOT NULL,papel text NOT NULL,cadastro boolean NOT NULL DEFAULT false,salt text NOT NULL,hash text NOT NULL)`);
   await pool.query(`CREATE TABLE IF NOT EXISTS modelos(id serial PRIMARY KEY,tipo text NOT NULL,modelo text NOT NULL,compat text NOT NULL DEFAULT '',a jsonb NOT NULL,n jsonb NOT NULL,criado bigint NOT NULL)`);
   await pool.query(`CREATE TABLE IF NOT EXISTS movimentos(id serial PRIMARY KEY,ts bigint NOT NULL,tipo text NOT NULL,modelo text NOT NULL,descr text NOT NULL,quem text,usuario text,obs text)`);
+  await pool.query(`CREATE TABLE IF NOT EXISTS pedidos(id serial PRIMARY KEY,ts bigint NOT NULL,modelo_id int NOT NULL,modelo text NOT NULL,tipo text NOT NULL,cor text NOT NULL,qtd int NOT NULL,quem text NOT NULL,usuario text NOT NULL,obs text,status text NOT NULL DEFAULT 'pendente',resp_usuario text,resp_ts bigint,motivo text)`);
+  await pool.query("ALTER TABLE modelos ADD COLUMN IF NOT EXISTS nti_ativo boolean NOT NULL DEFAULT false");
+  await pool.query("UPDATE modelos SET nti_ativo=true WHERE nti_ativo=false AND EXISTS (SELECT 1 FROM jsonb_each_text(n) e WHERE e.value::int>0)");
   const c = await pool.query("SELECT count(*)::int AS n FROM usuarios");
   if (c.rows[0].n === 0) {
     for (const d of DEFAULTS) {
@@ -132,6 +135,54 @@ async function mover(u, kind, b) {
   });
 }
 
+async function criaPedido(u, b) {
+  const id = parseInt(b.id, 10), qtd = parseInt(b.qtd, 10), quem = txt(b.quem, 80), obs = txt(b.obs, 200);
+  if (!(id > 0) || !(qtd >= 1) || qtd > 100000) throw erro(400, "Dados inválidos.");
+  if (quem.length < 3) throw erro(400, "Informe o nome de quem solicitou.");
+  const r = await pool.query("SELECT * FROM modelos WHERE id=$1", [id]);
+  const m = r.rows[0];
+  if (!m) throw erro(404, "Modelo não encontrado.");
+  const isT = m.tipo === "tinta", cor = isT ? txt(b.cor || "kit", 20) : "u";
+  const ks = isT ? (cor === "kit" ? CORES : CORES.includes(cor) ? [cor] : null) : ["u"];
+  if (!ks) throw erro(400, "Cor inválida.");
+  for (const k of ks) if ((m.a[k] || 0) < qtd) throw erro(400, "Quantidade maior que o disponível no almoxarifado" + (isT ? " (" + k + ")" : "") + ".");
+  const ins = await pool.query(
+    "INSERT INTO pedidos(ts,modelo_id,modelo,tipo,cor,qtd,quem,usuario,obs,status) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,'pendente') RETURNING id",
+    [Date.now(), id, m.modelo, m.tipo, cor, qtd, quem, u.login, obs || null]);
+  return { id: ins.rows[0].id };
+}
+async function confirmaPedido(u, id) {
+  return comTransacao(async (c) => {
+    const pr = await c.query("SELECT * FROM pedidos WHERE id=$1 FOR UPDATE", [id]);
+    const p = pr.rows[0];
+    if (!p) throw erro(404, "Pedido não encontrado.");
+    if (p.status !== "pendente") throw erro(409, "Este pedido já está " + p.status + ".");
+    const mr = await c.query("SELECT * FROM modelos WHERE id=$1 FOR UPDATE", [p.modelo_id]);
+    const m = mr.rows[0];
+    if (!m) throw erro(404, "O modelo deste pedido foi excluído.");
+    const isT = m.tipo === "tinta", ks = isT ? (p.cor === "kit" ? CORES : [p.cor]) : ["u"];
+    const a = { ...m.a }, n = { ...m.n };
+    for (const k of ks) if ((a[k] || 0) < p.qtd) throw erro(400, "Estoque do almoxarifado insuficiente" + (isT ? " (" + k + ")" : "") + ".");
+    for (const k of ks) { a[k] -= p.qtd; n[k] = (n[k] || 0) + p.qtd; }
+    await c.query("UPDATE modelos SET a=$1,n=$2,nti_ativo=true WHERE id=$3", [a, n, m.id]);
+    await c.query("UPDATE pedidos SET status='confirmado',resp_usuario=$1,resp_ts=$2 WHERE id=$3", [u.login, Date.now(), id]);
+    await logMov(c, { tipo: "req", modelo: m.modelo, quem: p.quem, usuario: u.login,
+      obs: "Pedido #" + id + (p.obs ? " · " + p.obs : ""),
+      desc: p.qtd + (isT ? (p.cor === "kit" ? " kit(s)" : " un. " + p.cor) : " un.") });
+    return {};
+  });
+}
+async function decidePedido(u, id, status, motivo) {
+  const r = await pool.query("SELECT * FROM pedidos WHERE id=$1", [id]);
+  const p = r.rows[0];
+  if (!p) throw erro(404, "Pedido não encontrado.");
+  if (status === "cancelado" && p.usuario !== u.login && u.papel !== "admin") throw erro(403, "Só quem fez o pedido (ou o admin) pode cancelar.");
+  const up = await pool.query("UPDATE pedidos SET status=$1,resp_usuario=$2,resp_ts=$3,motivo=$4 WHERE id=$5 AND status='pendente'",
+    [status, u.login, Date.now(), motivo || null, id]);
+  if (!up.rowCount) throw erro(409, "Este pedido já foi " + p.status + ".");
+  return {};
+}
+
 /* ---------- API ---------- */
 async function api(req, res, url) {
   const rota = url.pathname, met = req.method;
@@ -151,9 +202,11 @@ async function api(req, res, url) {
 
   if (rota === "/api/me" && met === "GET") return send(res, 200, { user: pub(u) });
   if (rota === "/api/dados" && met === "GET") {
-    const m = await pool.query("SELECT id,tipo,modelo,compat,a,n FROM modelos ORDER BY tipo,modelo");
+    const m = await pool.query("SELECT id,tipo,modelo,compat,a,n,nti_ativo FROM modelos ORDER BY tipo,modelo");
     const v = await pool.query("SELECT ts,tipo,modelo,descr AS \"desc\",quem,usuario,obs FROM movimentos ORDER BY ts DESC LIMIT 500");
-    return send(res, 200, { modelos: m.rows, movimentos: v.rows.map((x) => ({ ...x, ts: Number(x.ts) })) });
+    const p = await pool.query("SELECT id,ts,modelo_id,modelo,tipo,cor,qtd,quem,usuario,obs,status,resp_usuario,resp_ts,motivo FROM pedidos ORDER BY (status='pendente') DESC, id DESC LIMIT 200");
+    return send(res, 200, { modelos: m.rows, movimentos: v.rows.map((x) => ({ ...x, ts: Number(x.ts) })),
+      pedidos: p.rows.map((x) => ({ ...x, ts: Number(x.ts), resp_ts: x.resp_ts == null ? null : Number(x.resp_ts) })) });
   }
   if (rota === "/api/modelos" && met === "POST") {
     if (!podeCadastro(u)) throw erro(403, "Sem permissão para cadastrar modelos.");
@@ -165,9 +218,18 @@ async function api(req, res, url) {
     await pool.query("DELETE FROM modelos WHERE id=$1", [mt[1]]);
     return send(res, 200, {});
   }
-  if (rota === "/api/requisicao" && met === "POST") {
-    if (u.papel === "nti") throw erro(403, "Sem permissão para requisitar.");
-    return send(res, 200, await mover(u, "req", await lerBody(req)));
+  if (rota === "/api/pedidos" && met === "POST") {
+    if (u.papel === "almox") throw erro(403, "Somente o NTI solicita ao almoxarifado.");
+    return send(res, 200, await criaPedido(u, await lerBody(req)));
+  }
+  mt = rota.match(/^\/api\/pedidos\/(\d+)\/(confirmar|recusar|cancelar)$/);
+  if (mt && met === "POST") {
+    const id = parseInt(mt[1], 10), acao = mt[2];
+    if (acao === "cancelar") return send(res, 200, await decidePedido(u, id, "cancelado", ""));
+    if (!podeCadastro(u)) throw erro(403, "Somente o administrador do almoxarifado confirma ou recusa pedidos.");
+    if (acao === "confirmar") return send(res, 200, await confirmaPedido(u, id));
+    const b = await lerBody(req);
+    return send(res, 200, await decidePedido(u, id, "recusado", txt(b.motivo, 200)));
   }
   if (rota === "/api/retirada" && met === "POST") {
     if (u.papel === "almox") throw erro(403, "Sem permissão para retirar.");
@@ -231,5 +293,15 @@ const server = http.createServer(async (req, res) => {
     console.error(e); send(res, 500, { erro: "Erro interno do servidor." });
   }
 });
+function checaUrl() {
+  const u = process.env.DATABASE_URL;
+  if (!u) { console.error("DATABASE_URL não definida. Cadastre-a em Environment no Render."); process.exit(1); }
+  try {
+    const p = new URL(u);
+    console.log("Banco: host=" + p.hostname + " | banco=" + p.pathname.slice(1) + " | usuário=" + p.username);
+    if (!p.hostname.includes(".")) console.error("ATENÇÃO: o host \"" + p.hostname + "\" não parece válido (esperado algo como ep-xxxx.region.aws.neon.tech). Confira a DATABASE_URL; se a senha tiver @ # / ? : use %40 %23 %2F %3F %3A.");
+  } catch (e) { console.error("DATABASE_URL inválida. Formato: postgresql://usuario:senha@host/banco?sslmode=require"); process.exit(1); }
+}
+checaUrl();
 iniciaBanco().then(() => server.listen(PORT, () => console.log("Servidor na porta " + PORT)))
   .catch((e) => { console.error("Falha ao iniciar o banco:", e.message); process.exit(1); });
