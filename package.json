@@ -1,0 +1,9 @@
+{
+  "name": "estoque-toners",
+  "version": "1.0.0",
+  "description": "Controle de estoque de toners, cilindros e tintas (Almoxarifado e NTI)",
+  "main": "server.js",
+  "scripts": { "start": "node server.js" },
+  "engines": { "node": ">=18" },
+  "dependencies": { "pg": "^8.11.3" }
+}
