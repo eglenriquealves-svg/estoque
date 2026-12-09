@@ -31,6 +31,14 @@ As tabelas e os usuários padrão são criados automaticamente no primeiro start
 | almox2 | almox123 | Almoxarifado (requisições) |
 | nti | nti123 | Estoque NTI (retiradas) |
 
+## Como funciona o fluxo de pedidos
+1. **NTI** abre a aba **DISPONÍVEL NO ALMOXARIFADO**, vê o que existe no almoxarifado e clica em **Solicitar** (informando quantidade e o nome de quem solicitou). O pedido fica *pendente* e nada muda no estoque.
+2. **Almoxarifado (administrador)** vê o pedido em **ESTOQUE ALMOXARIFADO → Pedidos do NTI** e clica em **Confirmar entrega** (ou **Recusar**, com motivo).
+3. Ao confirmar, a quantidade sai do estoque do almoxarifado e entra no estoque do NTI, e a movimentação vai para o Histórico.
+4. A tela **ESTOQUE NTI** mostra só os modelos que o NTI já recebeu; nela o NTI faz as **Retiradas** do estoque próprio.
+- Quem confirma/recusa pedidos: admin e usuários do almoxarifado com a permissão "Cadastra modelos e confirma pedidos" (aba USUÁRIOS).
+- Ao atualizar uma instalação já existente, o servidor ajusta o banco sozinho (nenhum dado é perdido).
+
 ## Observações
 - O plano gratuito do Render "dorme" após ~15 min sem uso: o primeiro acesso pode levar cerca de 1 minuto. Os dados ficam salvos no Neon e não se perdem.
 - Alerta de estoque baixo: 10 unidades ou menos (por cor, nas tintas; kit = 1 de cada cor).
